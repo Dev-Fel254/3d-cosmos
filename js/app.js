@@ -863,14 +863,35 @@
     });
   }
 
-  // ==================== PROJECTED 2D LABELS ====================
+  // ==================== PROJECTED 2D LABELS (3-CHAR COMPACT UNLESS SELECTED) ====================
   const labelsLayer = document.getElementById('labels-layer');
   const labelElements = new Map();
 
+  const SHORT_CODES = {
+    sun: 'SUN', mercury: 'MER', venus: 'VEN', earth: 'EAR', mars: 'MAR',
+    ceres: 'CER', jupiter: 'JUP', saturn: 'SAT', uranus: 'URA', neptune: 'NEP', pluto: 'PLU',
+    'voyager-1': 'VG1', 'voyager-2': 'VG2', 'new-horizons': 'NWH', juno: 'JUN', lucy: 'LUC',
+    psyche: 'PSY', 'europa-clipper': 'EUC', hera: 'HER', juice: 'JUI', bepicolombo: 'BEP',
+    'parker-solar': 'PSP', jwst: 'JWB', 'osiris-apex': 'OSX', hubble: 'HST',
+    'pioneer-10': 'P10', 'pioneer-11': 'P11', cassini: 'CAS', galileo: 'GAL',
+    rosetta: 'ROS', dawn: 'DWN', 'viking-1': 'VIK', magellan: 'MGN',
+    kepler: 'KEP', spitzer: 'SPT', 'mariner-10': 'M10', 'apollo-11': 'A11',
+    'asteroid-belt': 'AST', 'kuiper-belt': 'KUP', heliopause: 'HLP', 'oort-proxima': 'ORT',
+    'carina-nebula': 'CAR', 'crab-nebula': 'CRB', 'veil-nebula': 'VEL', 'orion-nebula': 'ORI',
+    'sagittarius-a': 'SGR', 'andromeda-m31': 'M31', 'whirlpool-m51': 'M51', 'sombrero-m104': 'SOM'
+  };
+
+  function getShortCode(id, name) {
+    if (SHORT_CODES[id]) return SHORT_CODES[id];
+    const clean = name.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    return clean.slice(0, 3) || 'OBJ';
+  }
+
   function createLabelElement(id, name, cls) {
+    const code = getShortCode(id, name);
     const el = document.createElement('div');
     el.className = `space-label ${cls || ''}`;
-    el.innerHTML = `<span class="lbl-name">${name}</span><span class="au-tag"></span>`;
+    el.innerHTML = `<span class="lbl-short">${code}</span><span class="lbl-full">${name}</span><span class="au-tag"></span>`;
     el.addEventListener('click', (e) => {
       e.stopPropagation();
       selectAndFlyTo(id);
@@ -1010,14 +1031,17 @@
     const rec = entityMap.get(id);
     if (!rec) return;
 
-    // On mobile/tablet, auto-close the slide-out drawer so the 3D scene & bottom sheet are unobstructed
+    // On mobile/tablet, auto-close the slide-out drawer & highlights so the 3D scene & bottom sheet are clear
     if (window.innerWidth <= 1024) {
       setExplorerOpen(false);
     }
+    setHighlightsOpen(false);
+    setInfoMinimized(false);
 
     state.selectedId = id;
     renderInfoPanel(rec);
     updateExplorerSelection();
+    syncHighlightsFabVisibility();
 
     let viewDist = 14;
     if (rec.type === 'body') {
@@ -1056,8 +1080,10 @@
 
   function flyToPreset(preset) {
     state.selectedId = null;
+    setInfoMinimized(false);
     document.getElementById('info-panel').classList.add('hidden');
     updateExplorerSelection();
+    syncHighlightsFabVisibility();
 
     const mult = state.scaleMode === 'linear' ? 1.8 : 1.0;
     let camPos;
@@ -1090,6 +1116,8 @@
     else if (rec.type === 'cosmos') badge.classList.add('cosmos');
 
     document.getElementById('info-title').textContent = d.name;
+    const peekNameEl = document.getElementById('info-peek-name');
+    if (peekNameEl) peekNameEl.textContent = d.name;
     document.getElementById('info-subtitle').textContent =
       rec.type === 'mission'
         ? `${d.agency} · Launched ${d.launchYear}${d.endYear ? ` · Ended ${d.endYear}` : ' · Operational'}`
@@ -1125,6 +1153,8 @@
     document.getElementById('tel-sun-km').textContent = rec.distSunAU === 0 ? 'Solar System Origin' : formatKm(rec.distSunAU);
     document.getElementById('tel-earth-au').textContent = `${formatAUShort(rec.distEarthAU)}`;
     document.getElementById('tel-earth-light').textContent = rec.id === 'earth' ? 'Home Reference (0.00 AU)' : formatLightTime(rec.distEarthAU);
+    const peekAuEl = document.getElementById('info-peek-au');
+    if (peekAuEl) peekAuEl.textContent = formatAUShort(rec.distSunAU);
   }
 
   // ==================== EXPLORER DIRECTORY ====================
@@ -1204,15 +1234,60 @@
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   const tooltip = document.getElementById('hover-tooltip');
+  const infoPanelEl = document.getElementById('info-panel');
+  const toggleInfoMinBtn = document.getElementById('btn-toggle-info-min');
   let downX = 0;
   let downY = 0;
+  let isPointerDown = false;
+  const activePointerIds = new Set();
+
+  function setInfoMinimized(min) {
+    if (!infoPanelEl) return;
+    infoPanelEl.classList.toggle('minimized', min);
+    if (toggleInfoMinBtn) {
+      toggleInfoMinBtn.textContent = min ? '▴' : '▾';
+      toggleInfoMinBtn.title = min ? 'Expand details' : 'Minimize details';
+    }
+  }
+
+  function autoMinimizeOnMobileExplore() {
+    if (
+      window.innerWidth <= 1024 &&
+      state.selectedId &&
+      !infoPanelEl.classList.contains('hidden') &&
+      !infoPanelEl.classList.contains('minimized')
+    ) {
+      setInfoMinimized(true);
+    }
+  }
 
   renderer.domElement.addEventListener('pointerdown', (e) => {
     downX = e.clientX;
     downY = e.clientY;
+    isPointerDown = true;
+    activePointerIds.add(e.pointerId);
+    if (e.pointerType === 'touch') {
+      tooltip.classList.add('hidden');
+    }
+    if (activePointerIds.size > 1) {
+      autoMinimizeOnMobileExplore();
+    }
   });
 
   renderer.domElement.addEventListener('pointermove', (e) => {
+    if (isPointerDown) {
+      const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
+      if (moved > 8) {
+        autoMinimizeOnMobileExplore();
+      }
+    }
+
+    // Never show hover tooltip on touch screens or while actively dragging/tilting
+    if (e.pointerType === 'touch' || isPointerDown) {
+      tooltip.classList.add('hidden');
+      return;
+    }
+
     pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
     pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
 
@@ -1240,7 +1315,18 @@
     }
   });
 
+  function clearPointerState(e) {
+    isPointerDown = false;
+    activePointerIds.delete(e.pointerId);
+  }
+
+  renderer.domElement.addEventListener('pointercancel', clearPointerState);
+  renderer.domElement.addEventListener('wheel', () => {
+    autoMinimizeOnMobileExplore();
+  }, { passive: true });
+
   renderer.domElement.addEventListener('pointerup', (e) => {
+    clearPointerState(e);
     const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
     if (moved > 5) return; // Ignore orbit drags
 
@@ -1352,10 +1438,225 @@
     setExplorerOpen(isCollapsed);
   });
 
-  document.getElementById('btn-close-info').addEventListener('click', () => {
+  document.getElementById('btn-close-info').addEventListener('click', (e) => {
+    e.stopPropagation();
     state.selectedId = null;
+    setInfoMinimized(false);
     document.getElementById('info-panel').classList.add('hidden');
     updateExplorerSelection();
+    syncHighlightsFabVisibility();
+  });
+
+  // ==================== DYNAMIC NASA HIGHLIGHTS SECTION ====================
+  const highlightsPanelEl = document.getElementById('highlights-panel');
+  const highlightsListEl = document.getElementById('highlights-list');
+  const highlightsFabEl = document.getElementById('btn-highlights-fab');
+  const highlightsTopBtn = document.getElementById('btn-toggle-highlights');
+  const highlightsFeedBadge = document.getElementById('highlights-feed-badge');
+
+  function syncHighlightsFabVisibility() {
+    if (!highlightsFabEl) return;
+    const infoVisible = infoPanelEl && !infoPanelEl.classList.contains('hidden');
+    const hlVisible = highlightsPanelEl && !highlightsPanelEl.classList.contains('hidden');
+    highlightsFabEl.classList.toggle('hidden', infoVisible || hlVisible);
+  }
+
+  function setHighlightsOpen(open) {
+    if (!highlightsPanelEl) return;
+    highlightsPanelEl.classList.toggle('hidden', !open);
+    if (highlightsTopBtn) highlightsTopBtn.classList.toggle('active', open);
+    document.querySelectorAll('.drawer-sync-highlights').forEach((b) => b.classList.toggle('active', open));
+    if (open && infoPanelEl && !infoPanelEl.classList.contains('hidden') && window.innerWidth <= 1024) {
+      setInfoMinimized(true);
+    }
+    syncHighlightsFabVisibility();
+  }
+
+  function toggleHighlights() {
+    const isHidden = highlightsPanelEl.classList.contains('hidden');
+    setHighlightsOpen(isHidden);
+  }
+
+  if (highlightsFabEl) highlightsFabEl.addEventListener('click', () => setHighlightsOpen(true));
+  if (highlightsTopBtn) highlightsTopBtn.addEventListener('click', toggleHighlights);
+  const drawerHlBtn = document.querySelector('.drawer-sync-highlights');
+  if (drawerHlBtn) drawerHlBtn.addEventListener('click', () => {
+    if (window.innerWidth <= 1024) setExplorerOpen(false);
+    toggleHighlights();
+  });
+  document.getElementById('btn-collapse-highlights').addEventListener('click', () => setHighlightsOpen(false));
+  document.getElementById('btn-refresh-highlights').addEventListener('click', () => fetchNASAHighlights(true));
+
+  function matchTargetFromText(text) {
+    const t = (text || '').toLowerCase();
+    const rules = [
+      ['voyager 1', 'voyager-1'], ['voyager 2', 'voyager-2'], ['voyager', 'voyager-1'],
+      ['europa clipper', 'europa-clipper'], ['europa', 'europa'],
+      ['james webb', 'jwst'], ['webb', 'jwst'], ['jwst', 'jwst'],
+      ['parker', 'parker-solar'], ['solar probe', 'parker-solar'],
+      ['new horizons', 'new-horizons'], ['bepicolombo', 'bepicolombo'], ['mercury', 'mercury'],
+      ['juno', 'juno'], ['jupiter', 'jupiter'], ['juice', 'juice'],
+      ['psyche', 'psyche'], ['lucy', 'lucy'], ['hera', 'hera'],
+      ['hubble', 'hubble'], ['mars', 'mars'], ['saturn', 'saturn'],
+      ['venus', 'venus'], ['uranus', 'uranus'], ['neptune', 'neptune'],
+      ['pluto', 'pluto'], ['moon', 'moon'], ['lunar', 'moon'], ['artemis', 'moon'],
+      ['carina', 'carina-nebula'], ['crab nebula', 'crab-nebula'], ['orion', 'orion-nebula'],
+      ['andromeda', 'andromeda-m31'], ['black hole', 'sagittarius-a'], ['sun', 'sun'], ['solar', 'sun']
+    ];
+    for (const [kw, targetId] of rules) {
+      if (t.includes(kw) && entityMap.has(targetId)) return targetId;
+    }
+    return null;
+  }
+
+  function formatHighlightDate(isoStr) {
+    if (!isoStr) return 'NASA MISSION UPDATE';
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return String(isoStr).toUpperCase();
+    return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }).toUpperCase();
+  }
+
+  const FALLBACK_HIGHLIGHTS = [
+    {
+      title: 'Voyager One Light-Day',
+      subtitle: 'INTERSTELLAR MILESTONE · ~173 AU FROM EARTH',
+      targetId: 'voyager-1',
+      url: 'https://science.nasa.gov/mission/voyager/',
+      image: 'https://images-assets.nasa.gov/image/PIA22567/PIA22567~small.jpg'
+    },
+    {
+      title: 'Europa Clipper Earth Gravity Assist',
+      subtitle: 'DECEMBER 2026 FLYBY SLINGSHOT TO JUPITER',
+      targetId: 'europa-clipper',
+      url: 'https://europa.nasa.gov/',
+      image: 'https://images-assets.nasa.gov/image/PIA26444/PIA26444~small.jpg'
+    },
+    {
+      title: 'BepiColombo Enters Mercury Orbit',
+      subtitle: 'NOVEMBER 2026 · ORBITING ~0.39 AU FROM SUN',
+      targetId: 'bepicolombo',
+      url: 'https://science.nasa.gov/mission/bepicolombo/',
+      image: 'https://images-assets.nasa.gov/image/PIA19216/PIA19216~small.jpg'
+    },
+    {
+      title: 'James Webb Deep Cosmos & Carina Cliffs',
+      subtitle: 'INFRARED OBSERVATORY AT SUN–EARTH L2',
+      targetId: 'jwst',
+      url: 'https://science.nasa.gov/mission/webb/',
+      image: 'https://images-assets.nasa.gov/image/PIA25433/PIA25433~small.jpg'
+    }
+  ];
+
+  function renderHighlights(items, sourceLabel) {
+    if (!highlightsListEl) return;
+    highlightsListEl.innerHTML = '';
+    if (highlightsFeedBadge) highlightsFeedBadge.textContent = sourceLabel;
+
+    items.forEach((item) => {
+      const card = document.createElement('div');
+      card.className = 'highlight-card';
+      const targetRec = item.targetId ? entityMap.get(item.targetId) : null;
+      const flyTag = targetRec
+        ? `<span class="highlight-fly-tag">Fly to ${targetRec.data.name} (${formatAUShort(targetRec.distSunAU)})</span>`
+        : `<span class="highlight-fly-tag">Explore Cosmos</span>`;
+
+      card.innerHTML = `
+        <div class="highlight-card-text">
+          <div class="highlight-card-title">${item.title}</div>
+          <div class="highlight-card-date">${item.subtitle}</div>
+          <div class="highlight-card-links">
+            ${flyTag}
+            ${item.url ? `<a class="highlight-ext-link" href="${item.url}" target="_blank" rel="noopener noreferrer">NASA Story ↗</a>` : ''}
+          </div>
+        </div>
+        ${item.image ? `<img class="highlight-card-thumb" src="${item.image}" alt="" loading="lazy" onerror="this.style.display='none'" />` : ''}
+      `;
+
+      const extLink = card.querySelector('.highlight-ext-link');
+      if (extLink) {
+        extLink.addEventListener('click', (e) => e.stopPropagation());
+      }
+
+      card.addEventListener('click', () => {
+        if (item.targetId && entityMap.has(item.targetId)) {
+          selectAndFlyTo(item.targetId);
+        } else {
+          setHighlightsOpen(false);
+          flyToPreset('outer');
+        }
+      });
+
+      highlightsListEl.appendChild(card);
+    });
+  }
+
+  async function fetchNASAHighlights(isManualRefresh = false) {
+    if (highlightsFeedBadge) {
+      highlightsFeedBadge.textContent = isManualRefresh ? 'REFRESHING...' : 'SYNCING NASA...';
+    }
+    try {
+      // Primary: Live NASA news feed via CORS-enabled Spaceflight News API v4 (filtered to NASA)
+      const res = await fetch('https://api.spaceflightnewsapi.net/v4/articles/?news_site=NASA&limit=6');
+      if (res.ok) {
+        const json = await res.json();
+        if (json && Array.isArray(json.results) && json.results.length > 0) {
+          const items = json.results.map((art) => ({
+            title: art.title,
+            subtitle: `${formatHighlightDate(art.published_at)} · ${art.news_site || 'NASA'}`,
+            targetId: matchTargetFromText(`${art.title} ${art.summary}`),
+            url: art.url,
+            image: art.image_url
+          }));
+          renderHighlights(items, 'LIVE NASA API');
+          return;
+        }
+      }
+    } catch (_) {
+      // Fall through to official NASA Images API
+    }
+
+    try {
+      const nasaRes = await fetch('https://images-api.nasa.gov/search?q=voyager+europa+webb+nebula&media_type=image&year_start=2024&page_size=6');
+      if (nasaRes.ok) {
+        const nasaJson = await nasaRes.json();
+        const rawItems = (nasaJson.collection && nasaJson.collection.items) || [];
+        if (rawItems.length > 0) {
+          const items = rawItems.slice(0, 6).map((entry) => {
+            const meta = (entry.data && entry.data[0]) || {};
+            const thumb = (entry.links && entry.links[0] && entry.links[0].href) || '';
+            return {
+              title: meta.title || 'NASA Mission Highlight',
+              subtitle: `${formatHighlightDate(meta.date_created)} · NASA IMAGE ARCHIVE`,
+              targetId: matchTargetFromText(`${meta.title || ''} ${meta.description || ''}`),
+              url: meta.nasa_id ? `https://images.nasa.gov/details/${meta.nasa_id}` : 'https://science.nasa.gov/',
+              image: thumb
+            };
+          });
+          renderHighlights(items, 'LIVE NASA ARCHIVE');
+          return;
+        }
+      }
+    } catch (_) {
+      // Offline / network blocked fallback
+    }
+
+    renderHighlights(FALLBACK_HIGHLIGHTS, 'MISSION MILESTONES');
+  }
+
+  renderHighlights(FALLBACK_HIGHLIGHTS, 'SYNCING NASA...');
+  fetchNASAHighlights(false);
+
+  if (toggleInfoMinBtn) {
+    toggleInfoMinBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setInfoMinimized(!infoPanelEl.classList.contains('minimized'));
+    });
+  }
+
+  document.getElementById('info-header').addEventListener('click', () => {
+    if (infoPanelEl.classList.contains('minimized')) {
+      setInfoMinimized(false);
+    }
   });
 
   document.getElementById('btn-fly-target').addEventListener('click', () => {
@@ -1460,9 +1761,16 @@
         closeTour();
         return;
       }
+      const highlightsPanel = document.getElementById('highlights-panel');
+      if (highlightsPanel && !highlightsPanel.classList.contains('hidden')) {
+        setHighlightsOpen(false);
+        return;
+      }
       if (state.selectedId) {
         state.selectedId = null;
+        setInfoMinimized(false);
         document.getElementById('info-panel').classList.add('hidden');
+        syncHighlightsFabVisibility();
         updateExplorerSelection();
       }
     }
